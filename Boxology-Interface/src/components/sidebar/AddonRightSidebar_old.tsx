@@ -29,28 +29,38 @@ interface RightSidebarProps {
   setCurrentPageId: (id: string) => void;
 }
 
+interface Dataset {
+  url: string;
+  title: string;
+}
+
 interface Paper {
   id: string;
   label: string;
+  paper_title: string;
+  paper_year: string;
   paper_url: string;
   authors: string[];
-  dataset_urls: string[];
+  datasets: Dataset[];
   matchingCount: string;
 }
 
-  const PREFIXES = `PREFIX t4b: <http://tool4boxology.org/>
-  PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-  PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> 
-  PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>`;
+const PREFIXES = `PREFIX t4b: <http://tool4boxology.org/>
+PREFIX ft4b: <http://fedTool4boxology.org/>
+PREFIX orkgp: <http://orkg.org/predicate/>
+PREFIX dct: <http://purl.org/dc/terms/> 
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> 
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>`;
 
-  const DEFAULT_QUERY = `${PREFIXES}
+const DEFAULT_QUERY = `${PREFIXES}
 
-  SELECT ?boxology ?label
-  WHERE {
-    ?boxology a t4b:Boxology ;
-              rdfs:label ?label .
-  }
-  LIMIT 100`;
+SELECT ?boxology ?label
+WHERE {
+  ?boxology a t4b:Boxology ;
+            rdfs:label ?label .
+}
+LIMIT 100`;
 
 export default function AddonRightSidebar({ selectedData, diagramRef, pages, currentPageId, setPages, setCurrentPageId, isKgGenerated, showToast }: RightSidebarProps) {
   const [activeSection, setActiveSection] = useState<string | null>(null);
@@ -123,13 +133,12 @@ export default function AddonRightSidebar({ selectedData, diagramRef, pages, cur
       setError(null);
       console.log(userBoxologyLabel)
       try {
-        const res = await fetch(`${API_BASE}/api/t4b/sparql`, {
+        const sim_box_res = await fetch(`${API_BASE}/api/t4b/sparql`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: 
             `${PREFIXES}
 
-            
             SELECT DISTINCT ?boxology ?otherLabel (SUM(?countInSystemA) AS ?sameCount) WHERE {
               {SELECT DISTINCT ?boxology ?otherLabel ?inputType ?outputType ?processType
                               (COUNT(DISTINCT ?pattern) AS ?countInSystemA) (COUNT(DISTINCT ?patternB) AS ?countInSystemB)
@@ -188,44 +197,123 @@ export default function AddonRightSidebar({ selectedData, diagramRef, pages, cur
             `
           }),
         });
-        if (!res.ok) {
-          const text = await res.text().catch(() => '');
-          throw new Error(`Query failed (${res.status}): ${text || res.statusText}`);
+        if (!sim_box_res.ok) {
+          const text = await sim_box_res.text().catch(() => '');
+          throw new Error(`Query failed (${sim_box_res.status}): ${text || sim_box_res.statusText}`);
         }
-        const data = await res.json();
-        setHasRun(true);
-        setEvaluationsSearched(true);
+        const sim_box_data = await sim_box_res.json();
   
-        if (typeof data?.boolean === 'boolean') {
+        if (typeof sim_box_data?.boolean === 'boolean') {
           console.log(['result'])//setColumns(['result']);
-          console.log([{ result: String(data.boolean) }])//setRows([{ result: String(data.boolean) }]);
+          console.log([{ result: String(sim_box_data.boolean) }])//setRows([{ result: String(data.boolean) }]);
           return;
         }
         /*if (!Array.isArray(data?.results?.bindings)) {
           throw new Error('The endpoint did not return SPARQL SELECT results.');
         }*/
   
-        const vars: string[] = data?.head?.vars || [];
-        console.log(data?.results?.bindings)
-        const bindings: Record<string, { type: string; value: string }>[] = data?.results?.bindings || [];
+        const vars: string[] = sim_box_data?.head?.vars || [];
+        console.log(sim_box_data?.results?.bindings)
+        const sim_box_bindings: Record<string, { type: string; value: string }>[] = sim_box_data?.results?.bindings || [];
         console.log(vars) // setColumns(vars);
         const unique = new Map<string, Paper>();
-        //TODO: group bindings together
-        for (const binding of bindings) {
-          const id = binding.boxology?.value;
+
+        for (const sim_box_binding of sim_box_bindings) {
+          const id = sim_box_binding.boxology?.value;
           if (!id) continue;
+
+          const paper_res = await fetch(`${API_BASE}/api/t4b/sparql`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: 
+              `${PREFIXES}
+
+              SELECT ?paper_title ?paper_year ?paper_url ?author_name ?dataset_title ?dataset_url WHERE {
+
+                ?boxology rdfs:label "${sim_box_binding.otherLabel.value}".
+
+                ?evaluation ft4b:evaluatesBoxology ?boxology ;
+                    ft4b:evaluatesPaper ?paper ;
+                    ft4b:evaluatesDataset ?dataset .
+
+                ?paper rdfs:label ?paper_title ;
+                  orkgp:P29 ?paper_year ;
+                  orkgp:url ?paper_url ;
+                  orkgp:P6 ?paper_author .
+
+                ?paper_author rdfs:label ?author_name .
+
+                ?dataset dct:title ?dataset_title ;
+                  dct:source ?dataset_url .
+              }
+
+              `
+            }),
+          });
+          if (!paper_res.ok) {
+            const text = await paper_res.text().catch(() => '');
+            throw new Error(`Query failed (${paper_res.status}): ${text || paper_res.statusText}`);
+          }
+          const paper_data = await paper_res.json();
+
+          if (typeof paper_data?.boolean === 'boolean') {
+            console.log(['result'])//setColumns(['result']);
+            console.log([{ result: String(paper_data.boolean) }])//setRows([{ result: String(data.boolean) }]);
+            return;
+          }
+
+          const paper_vars: string[] = paper_data?.head?.vars || [];
+          console.log(paper_data?.results?.bindings)
+          const paper_bindings: Record<string, { type: string; value: string }>[] = paper_data?.results?.bindings || [];
+          console.log(paper_vars) // setColumns(vars);
+          
+          if (Array.isArray(paper_bindings) && paper_bindings.length === 0) continue;
+
+          const paper_authors: string[] = []
+          const datasets: Dataset[] = []
+
+          for (const paper_binding of paper_bindings) {
+            if (!paper_authors.includes(paper_binding.author_name?.value)) {
+                paper_authors.push(paper_binding.author_name?.value);
+            }
+
+            const dataset: Dataset = {url: paper_binding.dataset_url?.value, title: paper_binding.dataset_title?.value}
+            if (datasets.length == 0) {
+              datasets.push(dataset);
+              continue;
+            }
+
+            var dataset_found = false;
+            for (const old_dataset of datasets){
+              if (old_dataset.url == dataset.url && old_dataset.title == dataset.title) {
+                dataset_found = true;
+                break;
+              }
+            }
+
+            if (!dataset_found) datasets.push(dataset);
+          }
+
+          var paper_url = paper_bindings[0].paper_url?.value || '';
+          if (paper_url.startsWith('doi.org')){
+            paper_url = 'http://' + paper_url;
+          }
           
           unique.set(id, {
             id,
-            label: binding.otherLabel?.value || id,
-            matchingCount: binding.sameCount?.value || '0',
-            paper_url: binding.paper_url?.value || '',
-            authors: [],
-            dataset_urls: [],
+            label: sim_box_binding.otherLabel?.value || id,
+            matchingCount: sim_box_binding.sameCount?.value || '0',
+            paper_title: paper_bindings[0].paper_title?.value || 'No Title',
+            paper_year: paper_bindings[0].paper_year?.value || 'None',
+            paper_url: paper_url,
+            authors: paper_authors,
+            datasets: datasets,
           });
         }
         setPapers(Array.from(unique.values()));
         console.log(papers)
+        setHasRun(true);
+        setEvaluationsSearched(true);
 
       } catch (err: any) {
         setError(err?.message || 'Query failed. Is the backend / Virtuoso endpoint reachable?');
@@ -326,19 +414,13 @@ export default function AddonRightSidebar({ selectedData, diagramRef, pages, cur
               <React.Fragment key={paper.id}>
                 <button onClick={() => setActiveSection(paper.id)} style={getMenuButtonStyle(isOpen)}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                    <span>Example Paper Title {paper.label}</span>
-                    <span style={{ fontSize: 11, fontWeight: 500, color: isOpen ? '#cbd5f5' : '#64748b' }}>
-                      Example Paper Description {paper.label}
-                    </span>
+                    <span>{paper.paper_title}</span>
                   </div>
                 </button>
                 {isOpen && (
                   <div style={{ marginBottom: 12, padding: 8, background: '#fff', borderRadius: 6, border: '1px solid #eee' }}>
-                    <strong style={{ display: 'block', marginBottom: 6, fontWeight: '600', fontSize: '14px', color: '#1b1b1bff' }}>Example Paper Titel {paper.label}</strong>
-                    <p style={{ fontSize: 12, color: '#555', marginBottom: 10 }}>
-                      {paper.description}
-                    </p>
-                    {papers.authors.map((author) => {
+                    <strong style={{ display: 'block', marginBottom: 6, fontWeight: '600', fontSize: '14px', color: '#1b1b1bff' }}>{paper.paper_title}</strong>
+                    {paper.authors.map((author) => {
                       return(
                         <p style={{ fontSize: 12, color: '#555'}}>
                           <strong>Author:</strong> {author}
@@ -346,15 +428,15 @@ export default function AddonRightSidebar({ selectedData, diagramRef, pages, cur
                       );
                     })}
                     <p style={{ fontSize: 12, color: '#555'}}>
-                      <strong>Year:</strong> {paper.year}
+                      <strong>Year:</strong> {paper.paper_year}
                     </p>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <a style={getButtonStyle()} href={paper.paper_url}>Link to Paper</a>
                     </div>
-                    {papers.dataset_urls.map((dataset_url) => {
+                    {paper.datasets.map((dataset) => {
                       return(
                         <div style={{ display: 'flex', gap: 8 }}>
-                          <a style={getButtonStyle()} href={dataset_url}>Link to Dataset</a>
+                          <a style={getButtonStyle()} href={dataset.url}>{dataset.title}</a>
                         </div>
                       );
                     })}
@@ -363,72 +445,7 @@ export default function AddonRightSidebar({ selectedData, diagramRef, pages, cur
                 </React.Fragment>
               );
             })}
-            <>//Example begins here
-              <button onClick={() => setActiveSection('paper1')} style={getMenuButtonStyle(activeSection === 'paper1')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                  <span>Example Paper Title 1</span>
-                  <span style={{ fontSize: 11, fontWeight: 500, color: activeSection === 'paper1' ? '#cbd5f5' : '#64748b' }}>
-                    Example Paper Description 1
-                  </span>
-                </div>
-              </button>
-              {(activeSection === 'paper1') && (
-                <div style={{ marginBottom: 12, padding: 8, background: '#fff', borderRadius: 6, border: '1px solid #eee' }}>
-                  <strong style={{ display: 'block', marginBottom: 6, fontWeight: '600', fontSize: '14px', color: '#1b1b1bff' }}>Example Paper Titel 1</strong>
-                  <p style={{ fontSize: 12, color: '#555', marginBottom: 10 }}>
-                    Here information about the paper will be displayed, such as:
-                  </p>
-                  <p style={{ fontSize: 12, color: '#555'}}>
-                    <strong>Authors: </strong>Author Name
-                  </p>
-                  <p style={{ fontSize: 12, color: '#555'}}>
-                    <strong>Year: </strong>2016
-                  </p>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button style={getButtonStyle()}>Link to Paper</button>
-                    <button style={getButtonStyle()}>Link to Dataset</button>
-                  </div>
-                </div>
-              )}
-              <button onClick={() => setActiveSection('paper2')} style={getMenuButtonStyle(activeSection === 'paper2')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                  <span>Example Paper Title 2</span>
-                  <span style={{ fontSize: 11, fontWeight: 500, color: activeSection === 'paper2' ? '#cbd5f5' : '#64748b' }}>
-                    Example Paper Description 2
-                  </span>
-                </div>
-              </button>
-              <button onClick={() => setActiveSection('paper3')} style={getMenuButtonStyle(activeSection === 'paper3')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                  <span>Example Paper Title 3</span>
-                  <span style={{ fontSize: 11, fontWeight: 500, color: activeSection === 'paper3' ? '#cbd5f5' : '#64748b' }}>
-                    Example Paper Description 3
-                  </span>
-                </div>
-              </button>
-              <button onClick={() => setActiveSection('paper4')} style={getMenuButtonStyle(activeSection === 'paper4')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                  <span>Example Paper Title 4</span>
-                  <span style={{ fontSize: 11, fontWeight: 500, color: activeSection === 'paper4' ? '#cbd5f5' : '#64748b' }}>
-                    Example Paper Description 4
-                  </span>
-                </div>
-              </button>
-              <button onClick={() => setActiveSection('paper5')} style={getMenuButtonStyle(activeSection === 'paper5')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                  <span>Example Paper Title 5</span>
-                  <span style={{ fontSize: 11, fontWeight: 500, color: activeSection === 'paper5' ? '#cbd5f5' : '#64748b' }}>
-                    Example Paper Description 5
-                  </span>
-                </div>
-              </button>
-            </>//Example ends here
           </div>
-          <button onClick={() => searchForEvaluations()} style={getButtonStyle()}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <span>Search again</span>
-              </div>
-            </button>
         </div>
       )}
       {(evaluationsSearched && !evaluationsFound) && (
